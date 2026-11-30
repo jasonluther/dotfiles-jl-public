@@ -24,7 +24,7 @@ repos:
   # Shared kilotronic tools, pinned to release commits. CI runs the same
   # tools as Actions in .github/workflows/lint.yml.
   - repo: https://github.com/kilotronic/checks
-    rev: 1bc3a9cd7c8875e77799faae6774f6f8eec50207 # frozen: v1.0.1
+    rev: 0263b80744d943598e8148bef2d4f0020714f63e # frozen: v1.2.0
     hooks:
       - id: secret-scan # pre-commit: the staged changes (gitleaks)
       - id: secret-scan-push # pre-push: the commits being pushed
