@@ -17,3 +17,5 @@ skills and private hooks come from the `jl` plugin (`plugins/jl` in jasonluther/
 - **Tofu: plan freely, never apply, even after an approval.** `tofu plan` (and `fmt`, `validate`)
   is fine to run. Applying happens only from merged configurations, by CI on merge or by Jason by
   hand (infra/bootstrap, access): open the pull request and say in it whether CI or Jason applies it.
+- **End every work turn with where things stand**: what is still running (agents, pull requests, CI), what has
+  merged, and what waits on Jason; "nothing" when nothing.
