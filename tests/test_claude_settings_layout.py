@@ -11,6 +11,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -79,3 +80,9 @@ def test_renders_as_claude_saves_it_with_private_files(tmp_path: Path) -> None:
     assert settings["enabledPlugins"]["zz@zz-private"] is True
     assert "Skill(zz:pr)" in settings["permissions"]["allow"]
     assert settings["autoMode"] == json.loads(AUTOMODE)
+
+
+def test_xcode_plugin_is_on_only_on_macs(tmp_path: Path) -> None:
+    # Xcode runs only on macOS; on the Linux hosts the plugin would only fail to connect.
+    plugins = json.loads(_render(tmp_path))["enabledPlugins"]
+    assert plugins["xcode@claude-plugins-official"] is (sys.platform == "darwin")
