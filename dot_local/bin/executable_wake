@@ -69,12 +69,17 @@ else
 fi
 
 python3 - "$mac" "$bcast" <<'PY'
-import socket, sys
+import socket, sys, time
 mac = sys.argv[1].replace(":", "").replace("-", "")
 pkt = bytes.fromhex("ff" * 6 + mac * 16)
 s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
-for port in (9, 7):
-    s.sendto(pkt, (sys.argv[2], port))
-print(f"wake: magic packet sent to {sys.argv[1]} via {sys.argv[2]}:9,7")
+# A single packet can be dropped, so send three, a second apart.
+rounds = 3
+for i in range(1, rounds + 1):
+    if i > 1:
+        time.sleep(1)
+    for port in (9, 7):
+        s.sendto(pkt, (sys.argv[2], port))
+    print(f"wake: magic packet {i}/{rounds} sent to {sys.argv[1]} via {sys.argv[2]}:9,7", flush=True)
 PY
