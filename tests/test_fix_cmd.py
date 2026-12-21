@@ -172,3 +172,31 @@ def test_clean_keeps_lines_when_the_copy_started_inside_the_indent():
         "gh secret list -R o/site\n"
         "gh repo deploy-key list -R o/lamp"
     )
+
+
+def test_clean_joins_a_wrap_inside_an_open_command_substitution():
+    # A code block in Claude Code's reply wraps narrower than the terminal and keeps
+    # the same indent, so only the unclosed `$(` shows that the line goes on.
+    raw = (
+        "  cd ~/infra && git pull && TOKEN=$(gcloud\n"
+        "  auth print-access-token) tofu apply\n"
+    )
+    assert (
+        fix_cmd.clean(raw, width=200)
+        == "cd ~/infra && git pull && TOKEN=$(gcloud auth print-access-token) tofu apply"
+    )
+
+
+def test_clean_keeps_the_lines_of_an_unclosed_block_or_quoted_string():
+    loop = "for f in a b; do\necho $f\ndone\nls"
+    assert fix_cmd.clean(loop, width=200) == loop
+    message = 'git commit -m "title\nbody"'
+    assert fix_cmd.clean(message, width=200) == message
+
+
+def test_clean_joins_a_wrap_inside_backticks():
+    assert fix_cmd.clean("echo `date\n+%s`", width=200) == "echo `date +%s`"
+
+
+def test_clean_keeps_complete_commands_on_their_own_lines():
+    assert fix_cmd.clean("echo $(date)\nls", width=200) == "echo $(date)\nls"
