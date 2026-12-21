@@ -38,6 +38,26 @@ def _indent(line: str) -> int:
     return len(line) - len(line.lstrip())
 
 
+def _unfinished(cmd: str) -> bool:
+    # Only an open `$(`, `(` or backtick: an unclosed `for`/`if` block or quoted string
+    # is a real multi-line command, whose line breaks must stay.
+    try:
+        found = subprocess.run(
+            ["bash", "-n"],
+            input=cmd,
+            check=False,
+            capture_output=True,
+            text=True,
+            env={**os.environ, "LC_ALL": "C"},
+        )
+    except OSError:
+        return False
+    return (
+        "looking for matching `)'" in found.stderr
+        or "looking for matching ``'" in found.stderr
+    )
+
+
 def clean(text: str, width: int | None = None) -> str:
     width = width or shutil.get_terminal_size().columns
     raws = [line.rstrip() for line in text.splitlines() if line.strip()]
@@ -50,6 +70,7 @@ def clean(text: str, width: int | None = None) -> str:
         line = raw.strip()
         if out and (
             out[-1].endswith("\\")
+            or _unfinished(out[-1])
             or _indent(raw) >= base + 2
             and not line.startswith("!")
             or len(prev) <= width < len(prev) + 1 + len(line.split()[0])
