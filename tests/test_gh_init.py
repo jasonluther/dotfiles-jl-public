@@ -102,10 +102,54 @@ def test_existing_main_is_pushed_unchanged(box):
     assert box("git", "rev-parse", "origin/main").stdout == head
 
 
-def test_commits_without_main_refuse_before_creating_the_repo(box):
+@pytest.mark.parametrize(
+    "leave", [(), ("switch", "-q", "--orphan", "pages"), ("checkout", "-q", "--detach")]
+)
+def test_commits_without_main_refuse_before_creating_the_repo(box, leave):
     box("git", "init", "-q", "-b", "master")
     box("git", "commit", "-q", "--allow-empty", "-m", "mine")
+    if leave:
+        box("git", *leave)
     res = box("bash", str(GH_INIT), check=False)
     assert res.returncode != 0
-    assert "git branch -m main" in res.stderr
+    assert "git branch main" in res.stderr
     assert not box.log.exists()
+
+
+def test_rerun_after_a_failed_push_pushes_main(box):
+    box("git", "init", "-q", "--bare", str(box.remote))
+    hook = box.remote / "hooks" / "pre-receive"
+    hook.parent.mkdir(exist_ok=True)
+    hook.write_text("#!/bin/sh\nexit 1\n")
+    hook.chmod(0o755)
+    assert box("bash", str(GH_INIT), check=False).returncode != 0
+    assert remote_branches(box) == []
+    hook.unlink()
+    box("bash", str(GH_INIT))
+    assert remote_branches(box) == ["refs/heads/main"]
+
+
+def test_remote_with_branches_is_left_alone(box):
+    box("git", "init", "-q", "-b", "trunk")
+    box("git", "commit", "-q", "--allow-empty", "-m", "mine")
+    box("git", "init", "-q", "--bare", str(box.remote))
+    box("git", "remote", "add", "origin", str(box.remote))
+    box("git", "push", "-q", "origin", "trunk")
+    box("bash", str(GH_INIT))
+    assert remote_branches(box) == ["refs/heads/trunk"]
+    assert box("git", "branch", "--format=%(refname:short)").stdout == "trunk\n"
+
+
+def test_template_scaffold_lands_on_main(box, tmp_path):
+    (tmp_path / "copier.yml").write_text("")
+    for name, body in {
+        "chezmoi": f"#!/bin/sh\necho {tmp_path}\n",
+        "copier": "#!/bin/sh\necho x > scaffold.txt\n",
+    }.items():
+        (tmp_path / "bin" / name).write_text(body)
+        (tmp_path / "bin" / name).chmod(0o755)
+    box("bash", str(GH_INIT), "--template", "python-uv")
+    assert remote_branches(box) == ["refs/heads/main"]
+    tree = box("git", "ls-tree", "-r", "--name-only", "origin/main").stdout
+    assert tree == "scaffold.txt\n"
+    assert box("git", "rev-list", "--count", "main").stdout == "1\n"
