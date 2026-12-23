@@ -13,7 +13,12 @@
 #   (unless --template or --no-template was passed).
 # - Templates are read from `chezmoi source-path` (this script ships via chezmoi).
 # - --data KEY=VALUE flags are forwarded verbatim to copier.
-# - If a remote already exists, just convert SSH GitHub remotes to HTTPS.
+# - The new GitHub repo always starts with a pushed `main`: GitHub makes the first
+#   branch pushed its default, so without one a working branch would become it.
+#   With nothing committed yet, main starts as an empty commit; your files are
+#   left for you to commit.
+# - If a remote already exists, convert SSH GitHub remotes to HTTPS, and push main
+#   only if origin has no branches at all.
 
 set -euo pipefail
 
@@ -56,6 +61,25 @@ if ! git rev-parse --is-inside-work-tree &>/dev/null; then
   git init
 fi
 
+# Settle on main before scaffolding, and refuse before anything is created on GitHub.
+# An origin with no branches is a repo whose first push failed, or a clone of an
+# empty one; it needs main too. An unreachable origin is left alone.
+NEEDS_MAIN=0
+if [[ -z "$(git remote)" ]]; then
+  NEEDS_MAIN=1
+elif heads=$(git ls-remote --heads origin 2>/dev/null) && [[ -z "$heads" ]]; then
+  NEEDS_MAIN=1
+fi
+if [[ $NEEDS_MAIN -eq 1 ]] && ! git show-ref --verify --quiet refs/heads/main; then
+  # Any branch counts, not only the one checked out (HEAD may be an orphan).
+  if git rev-parse --verify --quiet HEAD >/dev/null || [[ -n "$(git for-each-ref refs/heads)" ]]; then
+    echo "error: this repo has commits but no main branch." >&2
+    echo "Pick the commit main should start from, then: git branch main <branch-or-commit>" >&2
+    exit 1
+  fi
+  git symbolic-ref HEAD refs/heads/main
+fi
+
 # Decide whether to scaffold.
 HAS_COMMITS=$(git rev-parse HEAD &>/dev/null && echo 1 || echo 0)
 if [[ -z "$TEMPLATE" && "$PROMPT_FOR_TEMPLATE" == "auto" && "$HAS_COMMITS" == "0" && -t 0 ]]; then
@@ -87,9 +111,14 @@ if [[ -n "$TEMPLATE" ]]; then
   git commit -m "chore: scaffold from template ($TEMPLATE)"
 fi
 
+if [[ $NEEDS_MAIN -eq 1 ]] && ! git show-ref --verify --quiet refs/heads/main; then
+  # commit-tree, not `git commit`: it leaves anything already staged alone.
+  empty_tree=$(git mktree </dev/null)
+  git update-ref refs/heads/main "$(git commit-tree "$empty_tree" -m "chore: start main")"
+fi
+
 if [[ -z "$(git remote)" ]]; then
   gh repo create --private --source .
-  git push --set-upstream origin main
 else
   changed=0
   for remote in $(git remote); do
@@ -104,4 +133,8 @@ else
   if [[ $changed -eq 0 ]]; then
     echo "No GitHub SSH remotes found to convert."
   fi
+fi
+
+if [[ $NEEDS_MAIN -eq 1 ]]; then
+  git push --set-upstream origin main
 fi
