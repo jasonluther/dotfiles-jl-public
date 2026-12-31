@@ -16,14 +16,16 @@ DOMAIN="gui/$(id -u)"
 mkdir -p "{{ .chezmoi.homeDir }}/.local/var/log"
 
 launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true
+launchctl enable "$DOMAIN/$LABEL" 2>/dev/null || true
 if ! launchctl bootstrap "$DOMAIN" "$PLIST"; then
   echo "warning: launchctl bootstrap $LABEL failed; continuing chezmoi apply." >&2
 fi
 {{ else if eq .chezmoi.os "linux" }}
-# Containers and CI have no user systemd.
+# The deployed link in timers.target.wants enables the timer; this only starts it now
+# instead of at the next login. Containers and CI have no user systemd.
 if systemctl --user show-environment >/dev/null 2>&1; then
   systemctl --user daemon-reload
-  systemctl --user enable --now claude-history-trim.timer ||
-    echo "warning: could not enable claude-history-trim.timer; continuing chezmoi apply." >&2
+  systemctl --user start claude-history-trim.timer ||
+    echo "warning: could not start claude-history-trim.timer; continuing chezmoi apply." >&2
 fi
 {{ end -}}

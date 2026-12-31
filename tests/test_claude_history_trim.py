@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -122,7 +123,56 @@ def test_a_prompt_typed_before_the_swap_survives(history, monkeypatch):
 def test_limit_follows_claudes_own_setting(tmp_path, settings, days):
     if settings is not None:
         (tmp_path / "settings.json").write_text(settings)
-    assert load().retention_days(tmp_path) == days
+    assert load().retention_days([tmp_path / "settings.json"]) == days
+
+
+@pytest.mark.parametrize(("managed", "user"), [(365, None), (365, 7), (7, 365)])
+def test_the_longest_limit_wins(tmp_path, managed, user):
+    """Deleting late is recoverable, deleting early is not."""
+    files = [tmp_path / "managed.json", tmp_path / "settings.json"]
+    files[0].write_text(json.dumps({"cleanupPeriodDays": managed}))
+    files[1].write_text(json.dumps({"cleanupPeriodDays": user} if user else {}))
+    assert load().retention_days(files) == 365
+
+
+def test_managed_settings_are_read(tmp_path):
+    names = [str(path) for path in load().settings_files(tmp_path)]
+    assert str(tmp_path / "settings.json") in names
+    assert str(tmp_path / "remote-settings.json") in names
+    assert any(name.endswith("/managed-settings.json") for name in names)
+
+
+def run_command(config, *args):
+    return subprocess.run(
+        [sys.executable, SCRIPT, *args],
+        env={**os.environ, "CLAUDE_CONFIG_DIR": str(config)},
+        capture_output=True,
+        check=False,
+        text=True,
+    )
+
+
+def test_command_uses_the_set_limit_and_dry_run_deletes_nothing(tmp_path, monkeypatch):
+    monkeypatch.setattr(sys.modules[__name__], "NOW", time.time())
+    (tmp_path / "settings.json").write_text('{"cleanupPeriodDays": 7}')
+    path = tmp_path / "history.jsonl"
+    path.write_bytes(entry("ten days", 10) + entry("new", 1))
+
+    dry = run_command(tmp_path, "--dry-run")
+    assert (dry.returncode, shown(path)) == (0, ["ten days", "new"])
+    assert "would delete 1 prompts older than 7 days" in dry.stdout
+
+    real = run_command(tmp_path)
+    assert (real.returncode, shown(path)) == (0, ["new"])
+    assert "deleted 1 prompts older than 7 days" in real.stdout
+
+
+def test_linux_timer_is_enabled_by_a_deployed_link():
+    """Not by the setup script, which can run where user systemd can't be reached."""
+    units = SCRIPT.parents[2] / "dot_config/systemd/user"
+    link = units / "timers.target.wants/symlink_claude-history-trim.timer"
+    assert link.read_text().strip() == "../claude-history-trim.timer"
+    assert (units / "claude-history-trim.timer").is_file()
 
 
 @pytest.mark.parametrize(
@@ -138,13 +188,7 @@ def test_limit_follows_claudes_own_setting(tmp_path, settings, days):
 def test_unreadable_limit_deletes_nothing(tmp_path, history, settings):
     (tmp_path / "settings.json").write_text(settings)
     before = history.read_bytes()
-    run = subprocess.run(
-        [sys.executable, SCRIPT],
-        env={**os.environ, "CLAUDE_CONFIG_DIR": str(tmp_path)},
-        capture_output=True,
-        check=False,
-        text=True,
-    )
+    run = run_command(tmp_path)
     assert run.returncode != 0
     assert "cleanupPeriodDays" in run.stderr
     assert history.read_bytes() == before
