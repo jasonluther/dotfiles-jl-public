@@ -158,6 +158,7 @@
   "skipWorkflowUsageWarning": true,
   "remoteControlAtStartup": true,
   "agentPushNotifEnabled": true,
+  "desktopSessionCleanupPeriodDays": 30,
   "skipAutoPermissionPrompt": true{{- $automodePath := joinPath .chezmoi.homeDir ".claude/automode-partygame.json" }}{{- if stat $automodePath }},
   "autoMode": {{ include $automodePath | trimSuffix "\n" | indent 2 | trimPrefix "  " }}{{- end }}
 }
