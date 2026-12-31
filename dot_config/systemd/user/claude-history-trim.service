@@ -1,0 +1,6 @@
+[Unit]
+Description=Delete old prompts from Claude Code's prompt history
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/claude-history-trim

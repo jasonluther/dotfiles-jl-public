@@ -1,0 +1,110 @@
+#!/usr/bin/env python3
+"""Delete typed prompts older than Claude Code's transcript limit from its prompt history.
+
+Claude Code deletes old transcripts itself (`cleanupPeriodDays`, 30 days unless set) but keeps every
+prompt in ~/.claude/history.jsonl forever. This applies the same limit there. It runs weekly.
+
+Usage: claude-history-trim [--dry-run]
+"""
+
+import argparse
+import json
+import os
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+DEFAULT_DAYS = 30
+DAY = 86400
+
+
+def retention_days(config: Path) -> int:
+    """Claude's own limit; raises ValueError when it can't be read, so nothing is deleted on a guess."""
+    try:
+        settings = json.loads((config / "settings.json").read_text())
+    except FileNotFoundError:
+        return DEFAULT_DAYS
+    if not isinstance(settings, dict):
+        raise ValueError("settings.json is not an object")
+    days = settings.get("cleanupPeriodDays", DEFAULT_DAYS)
+    if type(days) is not int or days < 1:
+        raise ValueError(f"not a whole number of days: {days!r}")
+    return days
+
+
+def is_old(line: bytes, cutoff_ms: float) -> bool:
+    if not line.endswith(b"\n"):
+        return False  # still being written
+    try:
+        entry = json.loads(line)
+    except ValueError:
+        return False
+    stamp = entry.get("timestamp") if isinstance(entry, dict) else None
+    return type(stamp) in (int, float) and stamp < cutoff_ms
+
+
+def trim(
+    history: Path,
+    days: int,
+    *,
+    now: float | None = None,
+    settle: float = 2,
+    dry_run: bool = False,
+) -> int:
+    """Remove entries older than `days`; return how many."""
+    cutoff_ms = ((time.time() if now is None else now) - days * DAY) * 1000
+    history = history.resolve()
+    try:
+        old = history.open("rb")
+    except FileNotFoundError:
+        return 0
+    with old:
+        lines = old.readlines()
+        kept = [line for line in lines if not is_old(line, cutoff_ms)]
+        dropped = len(lines) - len(kept)
+        if dry_run or not dropped:
+            return dropped
+        fd, name = tempfile.mkstemp(dir=history.parent, prefix=".history-trim-")
+        try:
+            with os.fdopen(fd, "wb") as new:
+                new.writelines(kept)
+                new.flush()
+                os.fchmod(new.fileno(), os.fstat(old.fileno()).st_mode & 0o777)
+                os.fsync(new.fileno())
+            os.replace(name, history)
+        except BaseException:
+            Path(name).unlink(missing_ok=True)
+            raise
+        # Running sessions append without telling us. `old` still points at the replaced file, so
+        # whatever they wrote to it since we read it is recovered here.
+        time.sleep(settle)
+        if late := old.read():
+            with history.open("ab") as new:
+                new.write(late)
+    return dropped
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--dry-run", action="store_true", help="count, delete nothing")
+    args = parser.parse_args()
+    config = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+    try:
+        days = retention_days(config)
+    except (OSError, ValueError) as error:
+        print(
+            f"claude-history-trim: can't read cleanupPeriodDays, so nothing was deleted: {error}",
+            file=sys.stderr,
+        )
+        return 1
+    count = trim(config / "history.jsonl", days, dry_run=args.dry_run)
+    verb = "would delete" if args.dry_run else "deleted"
+    print(
+        f"{time.strftime('%Y-%m-%d %H:%M')} {verb} {count} prompts older than {days} days"
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
