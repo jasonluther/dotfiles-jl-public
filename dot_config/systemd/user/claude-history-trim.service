@@ -1,5 +1,5 @@
 [Unit]
-Description=Delete old prompts from Claude Code's prompt history
+Description=Delete what Claude Code keeps past its transcript limit
 
 [Service]
 Type=oneshot

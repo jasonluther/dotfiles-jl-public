@@ -1,5 +1,5 @@
 [Unit]
-Description=Weekly trim of Claude Code's prompt history
+Description=Weekly cleanup of what Claude Code keeps past its limit
 
 [Timer]
 OnCalendar=Mon 09:30
