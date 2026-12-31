@@ -3,7 +3,8 @@
 
 Claude Code deletes old transcripts itself (`cleanupPeriodDays`, 30 days unless set) but keeps every
 prompt in ~/.claude/history.jsonl forever. This applies the longest limit set
-for the machine or user there. A limit set only in one project is not read. It runs weekly.
+for the machine or user there. A limit set only in one project, or only by a
+macOS configuration profile, is not read. It runs weekly.
 
 Usage: claude-history-trim [--dry-run]
 """
