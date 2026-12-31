@@ -190,7 +190,9 @@ def main() -> int:
     )
     args = parser.parse_args()
     config = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
-    temp = Path("/tmp") / f"claude-{os.getuid()}"
+    temp = (
+        Path(os.environ.get("CLAUDE_CODE_TMPDIR") or "/tmp") / f"claude-{os.getuid()}"
+    )
     history = config / "history.jsonl"
     now = time.time()
     try:

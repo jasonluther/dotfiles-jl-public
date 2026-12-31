@@ -145,7 +145,11 @@ def test_managed_settings_are_read(tmp_path):
 def run_command(config, *args):
     return subprocess.run(
         [sys.executable, SCRIPT, *args],
-        env={**os.environ, "CLAUDE_CONFIG_DIR": str(config)},
+        env={
+            **os.environ,
+            "CLAUDE_CONFIG_DIR": str(config),
+            "CLAUDE_CODE_TMPDIR": str(config / "tmp"),  # never the real one
+        },
         capture_output=True,
         check=False,
         text=True,
@@ -301,11 +305,15 @@ def test_command_leaves_sessions_to_claude_while_its_cleanup_runs(aged):
 
 def test_command_deletes_sessions_once_claudes_cleanup_stops(aged):
     transcript = aged / f"projects/-p/{OLD}.jsonl"
+    scratch = put(
+        aged / f"tmp/claude-{os.getuid()}/-p/{OLD}/scratchpad/a", 60, time.time()
+    )
     dry = run_command(aged, "--dry-run")
     assert "would delete 1 sessions" in dry.stdout
     assert transcript.exists()
     real = run_command(aged)
     assert (real.returncode, transcript.exists()) == (0, False)
+    assert not scratch.exists()
     assert "deleted 1 sessions" in real.stdout
 
 
