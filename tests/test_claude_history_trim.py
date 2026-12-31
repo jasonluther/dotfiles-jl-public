@@ -192,3 +192,156 @@ def test_unreadable_limit_deletes_nothing(tmp_path, history, settings):
     assert run.returncode != 0
     assert "cleanupPeriodDays" in run.stderr
     assert history.read_bytes() == before
+
+
+OLD = "11111111-1111-4111-8111-111111111111"
+LIVE = "22222222-2222-4222-8222-222222222222"
+
+
+def put(path, age_days, now=NOW):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("x")
+    os.utime(path, (now - age_days * DAY,) * 2)
+    return path
+
+
+@pytest.fixture
+def config(tmp_path):
+    """One expired session and one long-running one whose early files are old."""
+    root = tmp_path / "claude"
+    for session, age in ((OLD, 31), (LIVE, 1)):
+        put(root / f"projects/-p/{session}.jsonl", age)
+        put(root / f"projects/-p/{session}/subagents/agent-a.jsonl", 60)
+        put(root / f"file-history/{session}/a@v1", 60)
+        put(root / f"session-env/{session}/hook.sh", 60)
+        put(tmp_path / f"tmp/-p/{session}/scratchpad/note", 60)
+    put(root / "projects/-p/memory/MEMORY.md", 400)
+    put(root / "projects/-p/notes.jsonl", 400)
+    put(root / "paste-cache/old.txt", 31)
+    put(root / "paste-cache/new.txt", 1)
+    return root
+
+
+def files(root):
+    return {str(p.relative_to(root)) for p in root.rglob("*") if p.is_file()}
+
+
+def test_an_expired_session_goes_with_everything_saved_for_it(config, tmp_path):
+    before = files(tmp_path)
+    module = load()
+    found = module.expired(config, 30, now=NOW, temp=tmp_path / "tmp")
+    assert (len(found.sessions), len(found.pastes)) == (1, 1)
+    module.delete(found)
+    gone = {name for name in before if OLD in name} | {"claude/paste-cache/old.txt"}
+    assert len(gone) == 6
+    assert before - files(tmp_path) == gone
+
+
+@pytest.mark.parametrize(
+    "recent",
+    [
+        f"claude/projects/-p/{OLD}.jsonl",
+        f"claude/projects/-p/{OLD}/subagents/agent-b.jsonl",
+        f"claude/file-history/{OLD}/b@v1",
+        f"tmp/-p/{OLD}/scratchpad/new",
+    ],
+)
+def test_any_recent_file_keeps_the_whole_session(config, tmp_path, recent):
+    put(tmp_path / recent, 1)
+    found = load().expired(config, 30, now=NOW, temp=tmp_path / "tmp")
+    assert found.sessions == []
+
+
+def test_a_temp_folder_without_a_session_is_left_alone(config, tmp_path):
+    other = "33333333-3333-4333-8333-333333333333"
+    put(tmp_path / f"tmp/-p/{other}/scratchpad/work", 400)
+    found = load().expired(config, 30, now=NOW, temp=tmp_path / "tmp")
+    assert not any(other in str(p) for s in found.sessions for p in s.paths)
+
+
+def test_a_linked_folder_is_unlinked_and_its_target_survives(config, tmp_path):
+    target = put(tmp_path / "elsewhere/keep", 400)
+    link = config / f"projects/-q/{OLD}"
+    link.parent.mkdir()
+    link.symlink_to(target.parent)
+    os.utime(link, (NOW - 60 * DAY,) * 2, follow_symlinks=False)
+    module = load()
+    module.delete(module.expired(config, 30, now=NOW, temp=tmp_path / "tmp"))
+    assert target.exists()
+    assert not link.is_symlink()
+
+
+def test_no_claude_folders_is_fine(tmp_path):
+    found = load().expired(tmp_path / "none", 30, now=NOW, temp=tmp_path / "none")
+    assert (found.sessions, found.pastes) == ([], [])
+
+
+@pytest.mark.parametrize(("age", "swept"), [(None, False), (8, False), (6, True)])
+def test_claude_swept_recently(tmp_path, age, swept):
+    if age is not None:
+        put(tmp_path / ".last-cleanup", age)
+    assert load().claude_swept_recently(tmp_path, now=NOW) is swept
+
+
+@pytest.fixture
+def aged(tmp_path):
+    """A real-clock config with a session and a prompt 60 days old."""
+    now = time.time()
+    put(tmp_path / f"projects/-p/{OLD}.jsonl", 60, now)
+    stamp = int((now - 60 * DAY) * 1000)
+    (tmp_path / "history.jsonl").write_text(json.dumps({"timestamp": stamp}) + "\n")
+    return tmp_path
+
+
+def test_command_leaves_sessions_to_claude_while_its_cleanup_runs(aged):
+    put(aged / ".last-cleanup", 1, time.time())
+    assert run_command(aged).returncode == 0
+    assert (aged / f"projects/-p/{OLD}.jsonl").exists()
+
+
+def test_command_deletes_sessions_once_claudes_cleanup_stops(aged):
+    transcript = aged / f"projects/-p/{OLD}.jsonl"
+    dry = run_command(aged, "--dry-run")
+    assert "would delete 1 sessions" in dry.stdout
+    assert transcript.exists()
+    real = run_command(aged)
+    assert (real.returncode, transcript.exists()) == (0, False)
+    assert "deleted 1 sessions" in real.stdout
+
+
+def test_check_reports_what_is_overdue_and_deletes_nothing(aged):
+    put(aged / ".last-cleanup", 1, time.time())
+    before = files(aged)
+    run = run_command(aged, "--check")
+    assert run.returncode == 1
+    assert run.stdout.strip() == (
+        "1 sessions, 0 pastes and 1 prompts kept past 38 days (oldest 60 days)"
+    )
+    assert files(aged) == before
+
+
+def test_check_allows_a_week_of_slack(tmp_path):
+    put(tmp_path / f"projects/-p/{OLD}.jsonl", 37, time.time())
+    put(tmp_path / "paste-cache/a.txt", 37, time.time())
+    run = run_command(tmp_path, "--check")
+    assert (run.returncode, run.stdout.strip()) == (0, "nothing kept past 38 days")
+
+
+def test_check_that_cannot_read_the_limit_is_not_a_pass(aged):
+    (aged / "settings.json").write_text("{broken")
+    assert run_command(aged, "--check").returncode == 2
+
+
+def test_a_longer_desktop_limit_covers_sessions(tmp_path):
+    path = tmp_path / "settings.json"
+    path.write_text('{"cleanupPeriodDays": 7, "desktopSessionCleanupPeriodDays": 90}')
+    module = load()
+    assert module.retention_days([path]) == 7
+    assert module.retention_days([path], module.SESSION_KEYS) == 90
+
+
+def test_check_that_cannot_read_the_files_is_not_a_finding(tmp_path):
+    (tmp_path / "history.jsonl").mkdir()
+    run = run_command(tmp_path, "--check")
+    assert (run.returncode, run.stdout) == (2, "")
+    assert "can't check" in run.stderr
