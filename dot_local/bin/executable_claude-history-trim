@@ -14,7 +14,10 @@ folders named by number, not session id, are left for the system to clear.
 
 Desktop app sessions sit among the others, and Claude keeps them at any age
 unless desktopSessionCleanupPeriodDays is set. So without it, no session is
-deleted here; with it, the longer of the two limits applies to all.
+deleted here, nor any paste; with it, the longer of the two limits applies to
+all. That goes by age alone: Claude itself may keep sessions the desktop app
+already listed for up to one more full limit after the setting first appears,
+so --check can report those on a Mac in use until then.
 
 --check deletes nothing and reports what is still there after this job should
 have deleted it: exit 0 for nothing, 1 for something, 2 when it can't tell.
@@ -162,17 +165,21 @@ def children(folder: Path) -> list[Path]:
 
 
 def last_used(path: Path) -> float:
-    """When the newest file at or under `path` changed; an empty folder's own time.
+    """When the newest file at or under `path` changed; an empty folder's own time; 0 if gone."""
 
-    A file that vanishes meanwhile (Claude deletes too) counts as never used.
-    """
+    def newest(path: Path) -> float:
+        try:
+            if path.is_dir() and not path.is_symlink():
+                # Folder times don't count: a delete that fails partway changes them.
+                return max(map(newest, children(path)), default=0)
+            return path.lstat().st_mtime
+        except FileNotFoundError:  # Claude deletes too
+            return 0
+
     try:
-        newest = path.lstat().st_mtime
+        return newest(path) or path.lstat().st_mtime
     except FileNotFoundError:
         return 0
-    if path.is_dir() and not path.is_symlink():
-        return max(map(last_used, children(path)), default=newest)
-    return newest
 
 
 def open_sessions(config: Path) -> set[str]:
@@ -183,18 +190,36 @@ def open_sessions(config: Path) -> set[str]:
             continue
         try:
             entry = json.loads(path.read_text())
-            os.kill(entry["pid"], 0)
-        except (FileNotFoundError, ProcessLookupError):
+            pid, session = int(entry["pid"]), entry["sessionId"]
+        except FileNotFoundError:
+            continue
+        except (ValueError, KeyError, TypeError) as error:
+            raise OSError(f"can't tell which session {path} is") from error
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
             continue
         except PermissionError:
             pass  # running, as another user
-        except (ValueError, KeyError, TypeError) as error:
-            raise OSError(f"can't tell which session {path} is") from error
-        found.add(entry["sessionId"])
+        found.add(session)
     return found
 
 
-def expired(config: Path, days: float, *, now: float, temp: Path) -> Expired:
+def temp_folders() -> list[Path]:
+    """Where scratch folders can be. A scheduled job doesn't get the shell's CLAUDE_CODE_TMPDIR,
+    so without it this looks everywhere one of these machines may put them."""
+    if chosen := os.environ.get("CLAUDE_CODE_TMPDIR"):
+        bases = {Path(chosen)}
+    else:
+        bases = {
+            Path("/tmp"),
+            Path(os.environ.get("TMPDIR") or "/tmp"),
+            Path.home() / ".cache/claude-tmp",
+        }
+    return sorted(base / f"claude-{os.getuid()}" for base in bases)
+
+
+def expired(config: Path, days: float, *, now: float, temps: list[Path]) -> Expired:
     """Closed sessions whose every file, and pastes that, are older than `days`."""
     cutoff = now - days * DAY
     # Scratch and saved files go first and transcripts last, so a failed delete is found again.
@@ -207,7 +232,7 @@ def expired(config: Path, days: float, *, now: float, temp: Path) -> Expired:
         if match := SESSION_ID.fullmatch(path.name):
             found.setdefault(match[1], []).append(path)
     # Only for sessions known above: a scratch folder on its own may be someone's work.
-    for project in children(temp):
+    for project in (p for temp in temps for p in children(temp)):
         for path in children(project):
             if path.name in found:
                 found[path.name].insert(0, path)
@@ -219,8 +244,8 @@ def expired(config: Path, days: float, *, now: float, temp: Path) -> Expired:
     ]
     pastes = [Item([p], last_used(p)) for p in children(config / "paste-cache")]
     return Expired(
-        [s for s in sessions if s.last_used < cutoff],
-        [p for p in pastes if p.last_used < cutoff],
+        [s for s in sessions if 0 < s.last_used < cutoff],
+        [p for p in pastes if 0 < p.last_used < cutoff],
     )
 
 
@@ -229,6 +254,8 @@ def delete(items: list[Item]) -> list[OSError]:
     errors = []
     for item in items:
         try:
+            if max(map(last_used, item.paths)) > item.last_used:
+                continue  # used again since it was listed
             for path in item.paths:
                 try:
                     if path.is_dir() and not path.is_symlink():
@@ -236,7 +263,8 @@ def delete(items: list[Item]) -> list[OSError]:
                     else:
                         path.unlink()
                 except FileNotFoundError:
-                    continue  # Claude got there first
+                    if path.exists():  # only something inside it vanished
+                        raise
         except OSError as error:
             errors.append(error)
     return errors
@@ -250,12 +278,12 @@ def claude_swept_recently(config: Path, *, now: float) -> bool:
 
 
 def check(
-    config: Path, temp: Path, days: int, session_days: int | None, now: float
+    config: Path, temps: list[Path], days: int, session_days: int | None, now: float
 ) -> int:
     """Print what this job should have deleted by now; 1 when there is any."""
     found = Expired([], [])
     if session_days is not None:
-        found = expired(config, session_days + SLACK_DAYS, now=now, temp=temp)
+        found = expired(config, session_days + SLACK_DAYS, now=now, temps=temps)
     prompts = trim(config / "history.jsonl", days + SLACK_DAYS, now=now, dry_run=True)
     items = found.sessions + found.pastes
     if not items and not prompts:
@@ -273,10 +301,10 @@ def check(
 
 
 def clean(
-    config: Path, temp: Path, session_days: int, now: float, *, dry_run: bool
+    config: Path, temps: list[Path], session_days: int, now: float, *, dry_run: bool
 ) -> int:
     """Delete expired sessions and pastes; return how many couldn't be."""
-    found = expired(config, session_days, now=now, temp=temp)
+    found = expired(config, session_days, now=now, temps=temps)
     items = found.sessions + found.pastes
     errors = [] if dry_run else delete(items)
     print(
@@ -296,8 +324,7 @@ def main() -> int:
     mode.add_argument("--check", action="store_true", help="report what is overdue")
     args = parser.parse_args()
     config = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
-    base = Path(os.environ.get("CLAUDE_CODE_TMPDIR") or "/tmp")
-    temp = base / f"claude-{os.getuid()}"
+    temps = temp_folders()
     now = time.time()
     try:
         files = settings_files(config)
@@ -310,7 +337,7 @@ def main() -> int:
         return 2 if args.check else 1
     try:
         if args.check:
-            return check(config, temp, days, session_days, now)
+            return check(config, temps, days, session_days, now)
         count = trim(config / "history.jsonl", days, dry_run=args.dry_run)
         verb = "would delete" if args.dry_run else "deleted"
         print(
@@ -318,7 +345,7 @@ def main() -> int:
         )
         if session_days is None or claude_swept_recently(config, now=now):
             return 0
-        failed = clean(config, temp, session_days, now, dry_run=args.dry_run)
+        failed = clean(config, temps, session_days, now, dry_run=args.dry_run)
         return 1 if failed else 0
     except OSError as error:
         print(f"claude-history-trim: {error}", file=sys.stderr)
