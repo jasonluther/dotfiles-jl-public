@@ -20,13 +20,13 @@ DAY = 86400
 
 
 def retention_days(config: Path) -> int:
-    """Claude's own limit; raises ValueError when it can't be read, so nothing is deleted on a guess."""
+    """Claude's own limit; raises when it can't be read, so nothing is deleted on a guess."""
     try:
         settings = json.loads((config / "settings.json").read_text())
     except FileNotFoundError:
         return DEFAULT_DAYS
     if not isinstance(settings, dict):
-        raise ValueError("settings.json is not an object")
+        raise TypeError("settings.json is not an object")
     days = settings.get("cleanupPeriodDays", DEFAULT_DAYS)
     if type(days) is not int or days < 1:
         raise ValueError(f"not a whole number of days: {days!r}")
@@ -92,7 +92,7 @@ def main() -> int:
     config = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
     try:
         days = retention_days(config)
-    except (OSError, ValueError) as error:
+    except (OSError, TypeError, ValueError) as error:
         print(
             f"claude-history-trim: can't read cleanupPeriodDays, so nothing was deleted: {error}",
             file=sys.stderr,
